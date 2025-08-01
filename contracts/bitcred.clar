@@ -309,3 +309,108 @@
     (ok true)
   )
 )
+
+;; CORE IDENTITY FUNCTIONS
+
+;; Create Identity with Staking
+(define-public (create-identity-with-stake (did (string-ascii 50)) (stake-amount uint))
+  (let (
+    (sender tx-sender)
+    (current-block stacks-block-height)
+  )
+    (begin
+      (asserts! (not (var-get protocol-paused)) ERR-PAUSED)
+      (asserts! (is-none (map-get? identities { owner: sender })) ERR-IDENTITY-EXISTS)
+      (asserts! (is-valid-string did) ERR-INVALID-STRING)
+      (asserts! (> (len did) u5) ERR-INVALID-PARAMETERS)
+      (asserts! (>= stake-amount MIN-STAKE-AMOUNT) ERR-INSUFFICIENT-STAKE)
+      (asserts! (is-valid-range stake-amount MIN-STAKE-AMOUNT (* MIN-STAKE-AMOUNT u1000)) ERR-INVALID-PARAMETERS)
+      
+      ;; Transfer stake to contract (in a real implementation, this would use STX transfer)
+      ;; For now, we'll track the commitment
+      
+      (map-set identities { owner: sender } {
+        did: did,
+        reputation-score: BOOTSTRAP-REPUTATION,
+        weighted-score: (calculate-weighted-score BOOTSTRAP-REPUTATION stake-amount u0 u0),
+        stake-amount: stake-amount,
+        created-at: current-block,
+        last-updated: current-block,
+        last-decay: current-block,
+        activity-count: u0,
+        verification-level: u0,
+      })
+      
+      (var-set total-staked (+ (var-get total-staked) stake-amount))
+      (ok did)
+    )
+  )
+)
+
+;; Reputation Update with Anti-Gaming
+(define-public (update-reputation-secure (action-type (string-ascii 50)) (evidence-hash (buff 32)))
+  (let (
+    (owner tx-sender)
+    (current-day (get-current-day))
+    (current-identity (unwrap! (map-get? identities { owner: owner }) ERR-IDENTITY-NOT-FOUND))
+    (action-config (unwrap! (map-get? reputation-actions { action-type: action-type }) ERR-INVALID-PARAMETERS))
+    (daily-activity-key { owner: owner, day: current-day, action-type: action-type })
+    (current-daily-count (default-to u0 (get count (map-get? daily-activities daily-activity-key))))
+  )
+    (begin
+      (asserts! (not (var-get protocol-paused)) ERR-PAUSED)
+      (asserts! (is-valid-string action-type) ERR-INVALID-STRING)
+      (asserts! (get enabled action-config) ERR-INVALID-PARAMETERS)
+      (asserts! (< current-daily-count (get max-daily-applications action-config)) ERR-COOLDOWN-ACTIVE)
+      
+      ;; Evidence hash validation (must be non-zero)
+      (asserts! (not (is-eq evidence-hash 0x0000000000000000000000000000000000000000000000000000000000000000)) ERR-INVALID-PARAMETERS)
+      
+      ;; Verification check if required
+      (asserts! 
+        (or 
+          (not (get verification-required action-config))
+          (>= (get verification-level current-identity) u1)
+        )
+        ERR-UNAUTHORIZED
+      )
+      
+      ;; Apply decay before update
+      (let (
+        (decayed-identity (apply-reputation-decay current-identity))
+        (current-score (get reputation-score decayed-identity))
+        (base-multiplier (get base-multiplier action-config))
+        (activity-count (+ (get activity-count decayed-identity) u1))
+        
+        ;; Dynamic multiplier based on verification level and stake
+        (verification-bonus (+ u100 (* (get verification-level current-identity) u20)))
+        (stake-bonus (+ u100 (min u50 (/ (get stake-amount current-identity) MIN-STAKE-AMOUNT))))
+        (total-multiplier (/ (* base-multiplier verification-bonus stake-bonus) u10000))
+        
+        (reputation-gain (min u100 total-multiplier)) ;; Cap individual gains
+        (updated-score (min MAX-REPUTATION-SCORE (+ current-score reputation-gain)))
+        (updated-weighted-score (calculate-weighted-score 
+          updated-score 
+          (get stake-amount decayed-identity)
+          activity-count
+          (get verification-level decayed-identity)))
+      )
+        
+        ;; Update daily activity counter
+        (map-set daily-activities daily-activity-key { count: (+ current-daily-count u1) })
+        
+        ;; Update identity
+        (map-set identities { owner: owner }
+          (merge decayed-identity {
+            reputation-score: updated-score,
+            weighted-score: updated-weighted-score,
+            last-updated: stacks-block-height,
+            activity-count: activity-count,
+          })
+        )
+        
+        (ok updated-score)
+      )
+    )
+  )
+)
