@@ -213,3 +213,99 @@
     (not (var-get protocol-paused))
   )
 )
+
+;; Governance Authorization
+(define-private (is-governance-member (caller principal))
+  (let ((identity (map-get? identities { owner: caller })))
+    (match identity
+      id (>= (get verification-level id) u1)
+      false
+    )
+  )
+)
+
+;; Calculate Current Day (for daily limits)
+(define-private (get-current-day)
+  (/ stacks-block-height u144) ;; Assuming ~10min blocks
+)
+
+;; Calculate Weighted Reputation Score
+(define-private (calculate-weighted-score 
+    (base-score uint) 
+    (stake uint) 
+    (activity uint)
+    (verification uint))
+  (let (
+    (stake-bonus (/ (* stake u10) MIN-STAKE-AMOUNT))
+    (activity-bonus (min u500 (* activity u5)))
+    (verification-bonus (* verification u100))
+  )
+    (min MAX-REPUTATION-SCORE
+      (+ base-score stake-bonus activity-bonus verification-bonus)
+    )
+  )
+)
+
+;; Apply Time-Based Decay
+(define-private (apply-reputation-decay (identity-data (tuple 
+    (did (string-ascii 50))
+    (reputation-score uint)
+    (weighted-score uint)
+    (stake-amount uint)
+    (created-at uint)
+    (last-updated uint)
+    (last-decay uint)
+    (activity-count uint)
+    (verification-level uint))))
+  (let (
+    (blocks-since-decay (- stacks-block-height (get last-decay identity-data)))
+    (decay-periods (/ blocks-since-decay DECAY-BLOCKS))
+    (current-score (get reputation-score identity-data))
+  )
+    (if (> decay-periods u0)
+      (let (
+        (decay-rate (min MAX-DECAY-RATE (+ u5 (/ decay-periods u10))))
+        (decay-amount (/ (* current-score decay-rate) u100))
+        (new-score (if (> current-score decay-amount)
+          (- current-score decay-amount)
+          MIN-REPUTATION-SCORE))
+      )
+        (merge identity-data {
+          reputation-score: new-score,
+          last-decay: stacks-block-height
+        })
+      )
+      identity-data
+    )
+  )
+)
+
+;; INITIALIZATION FUNCTIONS
+
+;; Initialize Reputation Actions
+(define-public (initialize-enhanced-actions)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-UNAUTHORIZED)
+    
+    ;; Core Actions
+    (map-set reputation-actions { action-type: "governance-vote" } 
+      { base-multiplier: u10, max-daily-applications: u3, verification-required: true, enabled: true })
+    
+    (map-set reputation-actions { action-type: "contract-fulfillment" } 
+      { base-multiplier: u25, max-daily-applications: u5, verification-required: false, enabled: true })
+    
+    (map-set reputation-actions { action-type: "community-contribution" } 
+      { base-multiplier: u15, max-daily-applications: u10, verification-required: false, enabled: true })
+    
+    (map-set reputation-actions { action-type: "peer-attestation" } 
+      { base-multiplier: u20, max-daily-applications: u2, verification-required: true, enabled: true })
+    
+    (map-set reputation-actions { action-type: "dispute-resolution" } 
+      { base-multiplier: u30, max-daily-applications: u1, verification-required: true, enabled: true })
+    
+    (map-set reputation-actions { action-type: "security-audit" } 
+      { base-multiplier: u50, max-daily-applications: u1, verification-required: true, enabled: true })
+    
+    (ok true)
+  )
+)
