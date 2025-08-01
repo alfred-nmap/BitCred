@@ -540,3 +540,118 @@
     )
   )
 )
+
+;; READ-ONLY QUERY FUNCTIONS
+
+;; Get Reputation Profile
+(define-read-only (get-reputation-profile (owner principal))
+  (match (map-get? identities { owner: owner })
+    identity-data (let (
+      (current-identity (apply-reputation-decay identity-data))
+      ;; Simplified attestation impact - in practice would query attestation map
+      (attestation-impact u0)
+    )
+      (some {
+        basic-info: current-identity,
+        attestation-bonus: attestation-impact,
+        total-effective-score: (+ (get weighted-score current-identity) attestation-impact),
+      })
+    )
+    none
+  )
+)
+
+;; Helper function for attestation impact calculation
+(define-private (get-attestation-impact (attestation-data (tuple 
+    (reputation-impact int)
+    (attestation-type (string-ascii 30))
+    (created-at uint)
+    (expires-at uint))))
+  (if (> (get expires-at attestation-data) stacks-block-height)
+    (abs (get reputation-impact attestation-data))
+    u0
+  )
+)
+
+;; Verify Advanced Reputation Requirements
+(define-read-only (verify-advanced-reputation
+    (owner principal)
+    (min-base-reputation uint)
+    (min-weighted-reputation uint)
+    (min-verification-level uint))
+  (match (map-get? identities { owner: owner })
+    identity (and
+      (>= (get reputation-score identity) min-base-reputation)
+      (>= (get weighted-score identity) min-weighted-reputation)
+      (>= (get verification-level identity) min-verification-level)
+    )
+    false
+  )
+)
+
+;; Get Protocol Statistics
+(define-read-only (get-protocol-stats)
+  {
+    total-identities: u0, ;; Would need to be tracked separately
+    total-staked: (var-get total-staked),
+    protocol-paused: (var-get protocol-paused),
+    active-proposals: u0, ;; Would need to be calculated
+  }
+)
+
+;; Get Proposal Details (secure)
+(define-read-only (get-proposal-details (proposal-id uint))
+  (if (and (> proposal-id u0) (<= proposal-id (var-get proposal-counter)))
+    (map-get? proposals { proposal-id: proposal-id })
+    none
+  )
+)
+
+;; ADMIN FUNCTIONS
+
+;; Emergency Pause Protocol
+(define-public (pause-protocol)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-UNAUTHORIZED)
+    (var-set protocol-paused true)
+    (ok true)
+  )
+)
+
+;; Resume Protocol
+(define-public (resume-protocol)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-UNAUTHORIZED)
+    (var-set protocol-paused false)
+    (ok true)
+  )
+)
+
+;; Update Action Configuration (Admin Only)
+(define-public (update-action-config 
+    (action-type (string-ascii 50))
+    (base-multiplier uint)
+    (max-daily-applications uint)
+    (verification-required bool)
+    (enabled bool))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-UNAUTHORIZED)
+    (asserts! (is-valid-string action-type) ERR-INVALID-STRING)
+    (asserts! (is-valid-range base-multiplier u1 u100) ERR-INVALID-PARAMETERS)
+    (asserts! (is-valid-range max-daily-applications u1 u50) ERR-INVALID-PARAMETERS)
+    
+    (map-set reputation-actions { action-type: action-type } {
+      base-multiplier: base-multiplier,
+      max-daily-applications: max-daily-applications,
+      verification-required: verification-required,
+      enabled: enabled
+    })
+    
+    (ok true)
+  )
+)
+
+;; CONTRACT INITIALIZATION
+
+;; Initialize the protocol
+(initialize-enhanced-actions)
