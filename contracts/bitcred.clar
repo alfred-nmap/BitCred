@@ -102,3 +102,114 @@
     expires-at: uint,
   }
 )
+
+;; Governance Proposals
+(define-map proposals
+  { proposal-id: uint }
+  {
+    proposer: principal,
+    title: (string-ascii 100),
+    description: (string-ascii 500),
+    action-type: (string-ascii 30),
+    target-value: uint,
+    votes-for: uint,
+    votes-against: uint,
+    created-at: uint,
+    expires-at: uint,
+    executed: bool,
+  }
+)
+
+;; Governance Votes
+(define-map votes
+  { proposal-id: uint, voter: principal }
+  { 
+    vote: bool, ;; true=for, false=against
+    weight: uint,
+    cast-at: uint
+  }
+)
+
+;; Protocol State
+(define-data-var protocol-paused bool false)
+(define-data-var proposal-counter uint u0)
+(define-data-var total-staked uint u0)
+
+;; SECURITY VALIDATION FUNCTIONS
+
+;; Validate string input for malicious content
+(define-private (is-valid-string (input (string-ascii 500)))
+  (and
+    (> (len input) u0)
+    (<= (len input) u500)
+    ;; Check for basic ASCII printable characters (32-126)
+    ;; This is a simplified check - in production, you'd want more robust validation
+    (not (is-eq (element-at input u0) (some " "))) ;; No leading spaces
+  )
+)
+
+;; Validate attestation type against known patterns
+(define-private (is-valid-attestation-type (att-type (string-ascii 30)))
+  (or
+    (is-eq att-type "peer-review")
+    (is-eq att-type "code-audit")
+    (is-eq att-type "transaction-verify")
+    (is-eq att-type "dispute-resolve")
+    (is-eq att-type "community-help")
+    (is-eq att-type "security-report")
+    (is-eq att-type "bug-report")
+    (is-eq att-type "improvement")
+  )
+)
+
+;; Validate proposal action type
+(define-private (is-valid-proposal-action (action (string-ascii 30)))
+  (or
+    (is-eq action "update-multiplier")
+    (is-eq action "add-action-type")
+    (is-eq action "change-governance")
+    (is-eq action "emergency-pause")
+    (is-eq action "protocol-upgrade")
+    (is-eq action "fee-adjustment")
+  )
+)
+
+;; Validate duration parameters
+(define-private (is-valid-duration (duration uint) (max-duration uint))
+  (and
+    (> duration u0)
+    (<= duration max-duration)
+  )
+)
+
+;; Validate numerical ranges
+(define-private (is-valid-range (value uint) (min-val uint) (max-val uint))
+  (and
+    (>= value min-val)
+    (<= value max-val)
+  )
+)
+
+;; PRIVATE UTILITY FUNCTIONS
+
+;; Mathematical utility functions
+(define-private (min (a uint) (b uint))
+  (if (<= a b) a b)
+)
+
+(define-private (max (a uint) (b uint))
+  (if (>= a b) a b)
+)
+
+(define-private (abs (n int))
+  (if (>= n 0) (to-uint n) (to-uint (- 0 n)))
+)
+
+;; Authorization Check
+(define-private (is-authorized-user (owner principal))
+  (and
+    (is-some (map-get? identities { owner: owner }))
+    (is-eq owner tx-sender)
+    (not (var-get protocol-paused))
+  )
+)
