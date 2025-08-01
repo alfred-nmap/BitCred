@@ -414,3 +414,129 @@
     )
   )
 )
+
+;; ATTESTATION SYSTEM
+
+;; Create Peer Attestation with Security
+(define-public (create-attestation 
+    (target principal) 
+    (impact int) 
+    (attestation-type (string-ascii 30))
+    (duration-blocks uint))
+  (let (
+    (attester tx-sender)
+    (attester-identity (unwrap! (map-get? identities { owner: attester }) ERR-IDENTITY-NOT-FOUND))
+    (target-identity (unwrap! (map-get? identities { owner: target }) ERR-IDENTITY-NOT-FOUND))
+  )
+    (begin
+      (asserts! (not (var-get protocol-paused)) ERR-PAUSED)
+      (asserts! (not (is-eq attester target)) ERR-INVALID-PARAMETERS)
+      (asserts! (>= (get verification-level attester-identity) u1) ERR-UNAUTHORIZED)
+      (asserts! (<= (abs impact) u50) ERR-INVALID-PARAMETERS) ;; Limit impact
+      (asserts! (is-valid-attestation-type attestation-type) ERR-INVALID-STRING)
+      (asserts! (is-valid-duration duration-blocks MAX-ATTESTATION-DURATION) ERR-INVALID-DURATION)
+      
+      ;; Validate impact is reasonable based on attester's reputation
+      (asserts! (<= (abs impact) (/ (get weighted-score attester-identity) u20)) ERR-INVALID-ATTESTATION)
+      
+      (map-set attestations { attester: attester, target: target } {
+        reputation-impact: impact,
+        attestation-type: attestation-type,
+        created-at: stacks-block-height,
+        expires-at: (+ stacks-block-height duration-blocks),
+      })
+      
+      (ok true)
+    )
+  )
+)
+
+;; GOVERNANCE SYSTEM
+
+;; Create Governance Proposal with Validation
+(define-public (create-proposal 
+    (title (string-ascii 100))
+    (description (string-ascii 500))
+    (action-type (string-ascii 30))
+    (target-value uint))
+  (let (
+    (proposer tx-sender)
+    (proposer-identity (unwrap! (map-get? identities { owner: proposer }) ERR-IDENTITY-NOT-FOUND))
+    (proposal-id (+ (var-get proposal-counter) u1))
+  )
+    (begin
+      (asserts! (not (var-get protocol-paused)) ERR-PAUSED)
+      (asserts! (>= (get weighted-score proposer-identity) u500) ERR-INSUFFICIENT-REPUTATION)
+      
+      ;; input validation
+      (asserts! (is-valid-string title) ERR-INVALID-STRING)
+      (asserts! (is-valid-string description) ERR-INVALID-STRING)
+      (asserts! (is-valid-proposal-action action-type) ERR-INVALID-STRING)
+      (asserts! (> (len title) u10) ERR-INVALID-PARAMETERS) ;; Minimum title length
+      (asserts! (> (len description) u20) ERR-INVALID-PARAMETERS) ;; Minimum description length
+      
+      ;; Validate target value based on action type
+      (asserts! (or
+        (and (is-eq action-type "update-multiplier") (<= target-value u200)) ;; Max 200% multiplier
+        (and (is-eq action-type "fee-adjustment") (<= target-value u1000000)) ;; Max 1 STX fee
+        (<= target-value u10000) ;; General max value
+      ) ERR-INVALID-PARAMETERS)
+      
+      (map-set proposals { proposal-id: proposal-id } {
+        proposer: proposer,
+        title: title,
+        description: description,
+        action-type: action-type,
+        target-value: target-value,
+        votes-for: u0,
+        votes-against: u0,
+        created-at: stacks-block-height,
+        expires-at: (+ stacks-block-height u1008), ;; ~1 week
+        executed: false,
+      })
+      
+      (var-set proposal-counter proposal-id)
+      (ok proposal-id)
+    )
+  )
+)
+
+;; Vote on Governance Proposal with Security
+(define-public (vote-on-proposal (proposal-id uint) (vote-for bool))
+  (let (
+    (voter tx-sender)
+    (voter-identity (unwrap! (map-get? identities { owner: voter }) ERR-IDENTITY-NOT-FOUND))
+    (proposal (unwrap! (map-get? proposals { proposal-id: proposal-id }) ERR-INVALID-PARAMETERS))
+    (vote-weight (get weighted-score voter-identity))
+  )
+    (begin
+      (asserts! (not (var-get protocol-paused)) ERR-PAUSED)
+      (asserts! (is-governance-member voter) ERR-UNAUTHORIZED)
+      (asserts! (< stacks-block-height (get expires-at proposal)) ERR-INVALID-PARAMETERS)
+      (asserts! (is-none (map-get? votes { proposal-id: proposal-id, voter: voter })) ERR-INVALID-PARAMETERS)
+      
+      ;; Validate proposal ID is reasonable
+      (asserts! (and (> proposal-id u0) (<= proposal-id (var-get proposal-counter))) ERR-INVALID-PARAMETERS)
+      
+      ;; Minimum reputation requirement for voting
+      (asserts! (>= vote-weight u200) ERR-INSUFFICIENT-REPUTATION)
+      
+      ;; Record vote
+      (map-set votes { proposal-id: proposal-id, voter: voter } {
+        vote: vote-for,
+        weight: vote-weight,
+        cast-at: stacks-block-height,
+      })
+      
+      ;; Update proposal vote counts
+      (map-set proposals { proposal-id: proposal-id }
+        (if vote-for
+          (merge proposal { votes-for: (+ (get votes-for proposal) vote-weight) })
+          (merge proposal { votes-against: (+ (get votes-against proposal) vote-weight) })
+        )
+      )
+      
+      (ok true)
+    )
+  )
+)
